@@ -13,6 +13,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+#: TimeTicks (RFC 2578) is an unsigned 32-bit count of hundredths of a second;
+#: every value built from switch uptime wraps at this modulus.
+TICKS_MODULUS = 2 ** 32
+
 # pethPsePortDetectionStatus (RFC 3621)
 POE_DETECTION = {
     "disabled": 1,
@@ -239,17 +243,22 @@ class Switch:
 
     @property
     def uptime_ticks(self) -> int:
-        """sysUpTime in hundredths of a second.
+        """sysUpTime in hundredths of a second, wrapped to 32 bits.
 
         Advances between polls using wall clock so sysUpTime ticks smoothly
         instead of freezing between API calls -- some NMSes treat a static
         sysUpTime as an agent restart and discard counter deltas.
+
+        TimeTicks is 32-bit, so past ~497.1 days of switch uptime the raw value
+        no longer fits: pyasn1 refuses it and the agent drops the request,
+        which the NMS reads as a timeout -- i.e. device DOWN. A real agent
+        wraps mod 2^32 (RFC 2578), and so does this.
         """
         up = self.uptime_seconds
         if up is None:
             return 0
         drift = max(0.0, time.time() - self.polled_at) if self.polled_at else 0.0
-        return int((up + drift) * 100)
+        return int((up + drift) * 100) % TICKS_MODULUS
 
     @property
     def boot_epoch(self) -> Optional[float]:
@@ -271,7 +280,8 @@ class Switch:
         delta = float(epoch) - boot
         if delta <= 0:
             return 0
-        return int(delta * 100)
+        # Same 32-bit TimeTicks as sysUpTime, so it wraps with it.
+        return int(delta * 100) % TICKS_MODULUS
 
     # -- health / PoE / ACL ----------------------------------------------
     @property

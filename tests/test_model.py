@@ -115,6 +115,25 @@ def test_uptime_ticks_advance_with_wall_clock():
     assert sw.uptime_ticks >= 10500
 
 
+def test_uptime_ticks_wrap_at_32_bits():
+    """Regression for finding #1: 500 days of uptime must wrap, not overflow
+    TimeTicks (which made the agent drop the GET -> NMS saw device DOWN)."""
+    up = 500 * 86400
+    sw = Switch(raw={"systemStatus": {"uptime": up}}, polled_at=time.time())
+    assert sw.uptime_ticks < 2 ** 32
+    assert abs(sw.uptime_ticks - (up * 100) % 2 ** 32) <= 100
+
+
+def test_discontinuity_ticks_wrap_at_32_bits():
+    now = time.time()
+    up = 600 * 86400
+    sw = Switch(raw={"systemStatus": {"uptime": up}}, polled_at=now)
+    # A reset 1 day ago is 599 days after boot: past the 32-bit range.
+    got = sw.ticks_at_epoch(int(now - 86400))
+    assert got < 2 ** 32
+    assert abs(got - (599 * 86400 * 100) % 2 ** 32) <= 100
+
+
 def test_discontinuity_before_boot_returns_zero(switch):
     """statsSinceTs predating boot means no discontinuity in this uptime window.
 

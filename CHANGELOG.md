@@ -6,6 +6,18 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- **sysUpTime keeps answering past 497 days of switch uptime** (open finding
+  #1 below). TimeTicks is 32-bit; `Switch.uptime_ticks` and
+  `Switch.ticks_at_epoch()` now wrap mod 2^32 (`TICKS_MODULUS`), as a real
+  agent does. Before, pyasn1 refused the oversized value, the agent dropped
+  the request, and the NMS saw a timeout -- device DOWN. Covers `sysUpTime`,
+  `entPhySensorValueTimeStamp` and `ifCounterDiscontinuityTime`.
+- **Backoff no longer overflows after ~1,000 consecutive 429s** (open finding
+  #4 below). The exponent in `rate_limit_delay()` is bounded at
+  `MAX_BACKOFF_EXPONENT` (63), far past any cap, so the delay simply stays at
+  `max_backoff_seconds`. Before, `interval * 2**(strikes-1)` raised
+  `OverflowError` inside the poll loop's error handler and polling stopped
+  until a restart.
 - **A short `Retry-After` no longer makes a rate-limited proxy poll faster
   than a healthy one** (open finding #2 below). `rate_limit_delay()` now uses
   `max(Retry-After, poll_interval)`, still capped by `max_backoff_seconds`.
@@ -17,7 +29,8 @@ All notable changes to this project are documented here.
   `dark_probe_max_seconds`, so a `Retry-After: 0` there now waits 300 s
   (default) instead of 1 s. Regression tests in `tests/test_backoff.py`; the
   two `xfail` property tests for this finding now pass unmarked; a new mutation
-  in `tools/mutate.py` reverts the floor.
+  in `tools/mutate.py` reverts the floor. Three more mutations revert the
+  #1 and #4 fixes (33 in all).
 
 ### Added
 
@@ -56,10 +69,10 @@ All notable changes to this project are documented here.
 
 Found by the new tests and recorded as `xfail(strict=True)`: the suite stays
 green while they are open, and goes red the moment one is fixed, so the
-marker is removed with the fix. #2 is fixed (see Fixed above); the rest
-are still open.
+marker is removed with the fix. #1, #2 and #4 are fixed (see Fixed
+above); #3 and #5 are still open.
 
-1. **sysUpTime stops answering after 497 days of switch uptime.** `TimeTicks`
+1. ~~Fixed~~ **sysUpTime stopped answering after 497 days of switch uptime.** `TimeTicks`
    is 32-bit; the value is not wrapped, pyasn1 refuses it, and the agent
    drops the request, so the manager **times out**. For an NMS that reaches
    the proxy on loopback, an SNMP timeout is the down signal. The same
@@ -72,7 +85,7 @@ are still open.
 3. **The ramp uses the wall clock.** A backwards clock step mid-window (NTP
    step, manual `date`, VM resume) makes the served counter go *down*, which
    an NMS reads as a Counter64 wrap. `time.monotonic()` cannot step back.
-4. **Backoff overflows after ~1,000 consecutive 429s without `Retry-After`.**
+4. ~~Fixed~~ **Backoff overflowed after ~1,000 consecutive 429s without `Retry-After`.**
    `interval * 2**(strikes-1)` as a float raises `OverflowError` inside the
    poll loop's error handler, so polling stops for good. Needs about 42 days
    of unbroken 429s, since each wait is capped at an hour.

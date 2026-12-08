@@ -46,14 +46,14 @@ def test_sysuptime_over_the_wire_at_496_days():
     assert int(binds[0][1]) == pytest.approx(496 * 86400 * 100, abs=500)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "FINDING (see test_properties): past 497.1 days of switch uptime, "
-    "sysUpTime.0 cannot be encoded and the GET fails instead of wrapping."))
 def test_sysuptime_over_the_wire_past_497_days():
+    """Fixed (was finding #1): wraps mod 2^32 like a real agent."""
     err, status, binds = run_with_agent(
         make_ctx(uptime=500 * 86400), lambda h, p: _get(h, p, COMMUNITY, SYS_UPTIME))
     assert err is None and not status, (err, status)
-    assert int(binds[0][1]) == (500 * 86400 * 100) % 2**32
+    # Same tolerance as the 496-day test: sysUpTime advances with the wall
+    # clock between building the context and the GET.
+    assert int(binds[0][1]) == pytest.approx((500 * 86400 * 100) % 2**32, abs=500)
 
 
 class FakeClient:

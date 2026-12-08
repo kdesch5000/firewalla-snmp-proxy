@@ -25,7 +25,6 @@ from unittest import mock
 
 import pytest
 from hypothesis import HealthCheck, assume, example, given, settings, strategies as st
-from pyasn1.type.error import ValueConstraintError
 
 from firewalla_snmp_proxy import msp_api
 from firewalla_snmp_proxy.counters import MASK32, MASK64, CounterStore, as_counter32, as_counter64
@@ -273,16 +272,11 @@ def test_backoff_is_always_between_1s_and_the_cap(interval, strikes, cap, ra):
     assert 1.0 <= d <= max(1.0, cap)
 
 
-@pytest.mark.xfail(strict=True, raises=OverflowError, reason=(
-    "FINDING: without Retry-After the delay is interval * 2**(strikes-1) as a "
-    "float, which overflows after ~1000 consecutive 429s. The OverflowError "
-    "is raised inside Poller.run()'s except-block, so the poll task dies and "
-    "the proxy never polls again, even after the API recovers. Needs ~42 "
-    "days of unbroken 429s with no Retry-After header (each wait is capped "
-    "at an hour)."))
 @SETTINGS
 @given(interval=st.floats(60, 3600), strikes=st.integers(1100, 10**6), cap=caps)
 def test_backoff_survives_any_number_of_strikes(interval, strikes, cap):
+    """Fixed (was finding #4): interval * 2**(strikes-1) overflowed float
+    after ~1000 consecutive 429s and killed the poll task."""
     d = rate_limit_delay(MspRateLimited("429", None), interval, strikes, cap)
     assert 1.0 <= d <= max(1.0, cap)
 
@@ -514,17 +508,12 @@ def test_every_oid_serves_a_valid_value_for_any_counters(uptime, counter, since_
     serve_all(switch_ctx(mutate))
 
 
-@pytest.mark.xfail(strict=True, raises=ValueConstraintError, reason=(
-    "FINDING: sysUpTime (and entPhySensorValueTimeStamp and "
-    "ifCounterDiscontinuityTime) are built as int(uptime * 100) with no "
-    "wrap. TimeTicks is 32-bit, so once the switch has been up 497.1 days "
-    "pyasn1 refuses the value and the agent drops the request: the manager "
-    "times out, which an NMS polling over loopback reads as device DOWN. A "
-    "real agent wraps it mod 2^32."))
 @SLOW
 @example(uptime=TICKS_MAX // 100 + 1)
 @given(uptime=st.integers(0, 5 * 365 * DAY))
 def test_every_oid_serves_a_valid_value_at_any_uptime(uptime):
+    """Fixed (was finding #1): past 497.1 days the unwrapped TimeTicks made
+    pyasn1 refuse the value, the GET timed out, and the NMS saw DOWN."""
     serve_all(switch_ctx(lambda raw: raw["systemStatus"].__setitem__("uptime", uptime)))
 
 

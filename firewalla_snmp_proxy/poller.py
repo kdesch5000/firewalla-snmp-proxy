@@ -47,6 +47,10 @@ DEFAULT_MAX_BACKOFF = 3600.0
 #: the quota together the moment it resets.
 JITTER = (0.8, 1.2)
 
+#: Largest power of two the exponential backoff is allowed to reach. Any cap
+#: is hit long before this; it exists only to keep the arithmetic finite.
+MAX_BACKOFF_EXPONENT = 63
+
 
 def rate_limit_delay(
     exc: MspRateLimited,
@@ -72,7 +76,10 @@ def rate_limit_delay(
     if exc.retry_after is not None:
         wait = max(float(exc.retry_after), float(interval))
         return max(1.0, min(max_backoff, wait))
-    delay = float(interval) * (2 ** max(0, strikes - 1))
+    # The exponent is bounded: 2**63 already dwarfs any cap, and an unbounded
+    # one overflows float after ~1000 strikes -- an OverflowError raised in
+    # the poll loop's error handler would kill polling for good.
+    delay = float(interval) * (2 ** min(MAX_BACKOFF_EXPONENT, max(0, strikes - 1)))
     delay *= random.uniform(*JITTER)
     return max(1.0, min(max_backoff, delay))
 

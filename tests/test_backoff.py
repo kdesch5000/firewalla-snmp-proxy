@@ -181,6 +181,15 @@ def test_backoff_is_capped():
     assert p.backoff_delay(MspRateLimited("429")) == 3600.0
 
 
+@pytest.mark.parametrize("strikes", [1100, 10_000, 10 ** 6])
+def test_backoff_survives_any_number_of_strikes(strikes):
+    """Regression for finding #4: ~1000 consecutive 429s without Retry-After
+    overflowed float and killed the poll task for good."""
+    p = _poller(FakeClient(), interval=900, max_backoff=3600.0)
+    p._strikes = strikes
+    assert p.backoff_delay(MspRateLimited("429")) == 3600.0
+
+
 def test_backoff_is_jittered():
     """Identical proxies must not retry in lockstep and re-trip the quota."""
     p = _poller(FakeClient(), interval=900)
