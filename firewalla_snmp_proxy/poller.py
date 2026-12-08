@@ -62,11 +62,16 @@ def rate_limit_delay(
     the rate-limited API.
 
     The server's ``Retry-After`` wins when present -- it is the only party that
-    knows when the quota actually resets. Otherwise back off exponentially from
-    the poll interval, jittered, capped.
+    knows when the quota actually resets -- but only to lengthen the wait,
+    never to shorten it below the poll interval. A short hint (``0``, an
+    HTTP-date already in the past through clock skew, a 503's few seconds)
+    would otherwise make a rate-limited proxy poll *faster* than a healthy one,
+    hammering the API the backoff exists to protect. Otherwise back off
+    exponentially from the poll interval, jittered. Both paths are capped.
     """
     if exc.retry_after is not None:
-        return max(1.0, min(max_backoff, float(exc.retry_after)))
+        wait = max(float(exc.retry_after), float(interval))
+        return max(1.0, min(max_backoff, wait))
     delay = float(interval) * (2 ** max(0, strikes - 1))
     delay *= random.uniform(*JITTER)
     return max(1.0, min(max_backoff, delay))

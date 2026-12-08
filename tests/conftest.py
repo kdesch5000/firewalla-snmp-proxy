@@ -7,6 +7,12 @@ import os
 import time
 
 import pytest
+from hypothesis import settings
+
+# Hypothesis runs derandomized: every run draws the same examples, so a red
+# test is reproducible from a clean checkout and CI cannot flake on a new seed.
+settings.register_profile("repo", derandomize=True, database=None, deadline=None)
+settings.load_profile("repo")
 
 from firewalla_snmp_proxy.counters import CounterStore
 from firewalla_snmp_proxy.mibs import SwitchContext

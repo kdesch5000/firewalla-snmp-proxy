@@ -87,6 +87,10 @@ The clone also carries `install.sh`, which is a shim over
 earlier releases still works. There is no separate implementation behind it,
 so a clone install and a PyPI install cannot drift apart.
 
+Tests: `.venv/bin/pip install -e '.[dev]' && .venv/bin/python -m pytest`
+(offline; property-based and mutation testing are described in
+[CONTRIBUTING.md](CONTRIBUTING.md#development)).
+
 **You do not need a clone to run this or to install the service.** The PyPI
 package carries the vendor MIB and the service installer too.
 
@@ -703,8 +707,12 @@ keeps the quota pinned and can extend the lockout. Backoff starts at
 `poll_interval`, doubles per consecutive 429, is jittered (so several proxies
 sharing a token don't retry in lockstep and re-trip the quota together), and is
 capped by `max_backoff_seconds` (default 3600). A `Retry-After` header from the
-API always wins over the computed delay. Recovery needs no operator: the first
-successful cycle resets the schedule.
+API wins over the computed delay, but can only lengthen the wait: a hint shorter
+than `poll_interval` (`0`, an HTTP-date already past, a 503's few seconds) is
+raised to `poll_interval`, so a rate-limited proxy never polls faster than a
+healthy one. ✨ NEW (Unreleased) — previously a short hint was obeyed with a
+1 s floor. Recovery needs no operator: the first successful cycle resets the
+schedule.
 
 While backed off, `fwProxyLastError` says so explicitly and
 `fwProxySecondsSincePoll` keeps climbing — **alert on those**, not on traffic

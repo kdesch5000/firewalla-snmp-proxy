@@ -143,9 +143,22 @@ def _poller(client, interval=900, max_backoff=3600.0):
 
 
 def test_retry_after_wins_over_the_computed_schedule():
-    p = _poller(FakeClient())
-    p._strikes = 5  # would otherwise be a very long exponential delay
-    assert p.backoff_delay(MspRateLimited("429", 30.0)) == 30.0
+    p = _poller(FakeClient(), interval=900)
+    p._strikes = 5  # would otherwise be the 3600 s cap
+    assert p.backoff_delay(MspRateLimited("429", 1200.0)) == 1200.0
+
+
+@pytest.mark.parametrize("hint", [0.0, 1.0, 30.0, 899.0])
+def test_short_retry_after_never_beats_the_poll_interval(hint):
+    """Regression for finding #2: 'Retry-After: 0' (or a past HTTP-date, or a
+    503's few seconds) used to mean one request per second during a lockout."""
+    p = _poller(FakeClient(), interval=900)
+    assert p.backoff_delay(MspRateLimited("429", hint)) == 900.0
+
+
+def test_short_retry_after_floor_is_still_capped():
+    p = _poller(FakeClient(), interval=900, max_backoff=600.0)
+    assert p.backoff_delay(MspRateLimited("429", 0.0)) == 600.0
 
 
 def test_retry_after_is_still_capped():
@@ -179,8 +192,8 @@ def test_backoff_is_jittered():
 def test_entering_backoff_sets_the_deadline_and_reports_it():
     client = FakeClient()
     p = _poller(client)
-    delay = p._enter_backoff(MspRateLimited("429", 120.0))
-    assert delay == 120.0
+    delay = p._enter_backoff(MspRateLimited("429", 1200.0))
+    assert delay == 1200.0
     assert p.in_backoff
     assert p._backoff_until > time.monotonic()
 
@@ -255,9 +268,9 @@ def test_rate_limit_delay_is_shared_by_startup_and_poll_loop():
     """One implementation, so the two paths cannot drift apart."""
     from firewalla_snmp_proxy.poller import rate_limit_delay
 
-    exc = MspRateLimited("429", 45.0)
+    exc = MspRateLimited("429", 1800.0)
     p = _poller(FakeClient(), interval=900, max_backoff=3600.0)
-    assert p.backoff_delay(exc) == rate_limit_delay(exc, 900, 0, 3600.0) == 45.0
+    assert p.backoff_delay(exc) == rate_limit_delay(exc, 900, 0, 3600.0) == 1800.0
 
 
 def test_startup_waits_out_a_rate_limit_instead_of_exiting(monkeypatch):

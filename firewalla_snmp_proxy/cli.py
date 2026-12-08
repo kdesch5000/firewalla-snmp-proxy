@@ -325,7 +325,8 @@ counter_smoothing: ramp
 max_ramp_seconds: 0
 
 # Ceiling on exponential backoff after an HTTP 429, in seconds. A Retry-After
-# header from the API always takes precedence over the computed delay.
+# header from the API takes precedence over the computed delay, but is never
+# allowed below poll_interval.
 max_backoff_seconds: 3600
 
 # Cache of the last successful API response. If the API is unavailable at

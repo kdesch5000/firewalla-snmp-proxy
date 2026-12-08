@@ -34,6 +34,28 @@ python3 -m venv .venv
 Tests are offline — no network, no real switch, no MSP token. Fixtures in
 `tests/fixtures/` are sanitized captures of real API responses.
 
+Three layers:
+
+- **Example tests** (most of `tests/`): known inputs, known outputs.
+- **Properties** (`tests/test_properties.py`, Hypothesis): statements that
+  must hold for *every* input in a domain. Hypothesis searches for a
+  counterexample and shrinks it. It runs derandomized (profile in
+  `tests/conftest.py`), so a red run is reproducible. New decision logic —
+  anything about counters, timing, backoff, ordering or state — gets a
+  property, not only an example.
+- **Mutation check** (`tools/mutate.py`, ~5 min): plants one bug at a time in
+  a scratch copy and reports the test that caught it. Run it after touching
+  logic, and add a mutation for new logic. `ESCAPED` means a missing property.
+
+```bash
+./.venv/bin/python tools/mutate.py          # or -k ramp for a subset
+```
+
+`xfail(strict=True)` marks an **open finding**: a property the code does not
+yet satisfy (listed in the CHANGELOG). Fixing one turns its test into an
+XPASS, which fails the suite until the marker is removed — so remove it in the
+same change as the fix.
+
 ## What a good patch looks like
 
 - **Tests come with it.** Every behaviour in this project is covered; a change

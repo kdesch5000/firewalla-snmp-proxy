@@ -61,8 +61,8 @@ max_ramp_seconds: 0
 
 # Ceiling on exponential backoff after the MSP API returns HTTP 429, in
 # seconds. Backoff starts at poll_interval, doubles per consecutive 429, and is
-# jittered. A Retry-After header from the API always wins over the computed
-# delay. While backed off the poller issues no requests at all -- retrying
+# jittered. A Retry-After header from the API wins over the computed delay,
+# but is never allowed below poll_interval. While backed off the poller issues no requests at all -- retrying
 # through a 429 keeps the quota pinned and can extend the lockout.
 max_backoff_seconds: 3600
 

@@ -2,6 +2,87 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Fixed
+
+- **A short `Retry-After` no longer makes a rate-limited proxy poll faster
+  than a healthy one** (open finding #2 below). `rate_limit_delay()` now uses
+  `max(Retry-After, poll_interval)`, still capped by `max_backoff_seconds`.
+  Before, `Retry-After: 0`, an HTTP-date already in the past (clock skew) or a
+  503's short hint was obeyed with only a 1 s floor: one request per second for
+  as long as the 429s lasted. A `Retry-After` at or above the interval is
+  obeyed exactly as before; the no-header exponential path is unchanged. At a
+  cacheless ("dark") startup the wait is still capped by
+  `dark_probe_max_seconds`, so a `Retry-After: 0` there now waits 300 s
+  (default) instead of 1 s. Regression tests in `tests/test_backoff.py`; the
+  two `xfail` property tests for this finding now pass unmarked; a new mutation
+  in `tools/mutate.py` reverts the floor.
+
+### Added
+
+- **Property-based tests** (`tests/test_properties.py`, Hypothesis,
+  derandomized so every run draws the same examples). Instead of pinning one
+  input to one output, each test states what must hold for *every* input in a
+  domain and lets Hypothesis search for a counterexample:
+  - counters: the published value never decreases for any sequence of raw
+    readings, every observable byte is counted exactly once across resets
+    (by `statsSinceTs` or by value drop), a save + restart changes nothing,
+    and negative API values count as zero;
+  - ramp: non-decreasing and never above the real counter for any jump up to
+    2^64; a steady rate at a 900 s MSP / 300 s NMS cadence reads steady
+    (+-1 byte); long outages are served raw, not smeared;
+  - backoff: always within [1 s, cap]; without `Retry-After` each strike waits
+    longer whatever the jitter draws; a `Retry-After` at least as long as the
+    poll interval is obeyed exactly;
+  - `Retry-After` parsing never raises, for any header text;
+  - the read-only guard refuses every mutating segment before any request;
+  - ICMP debounce matches a written spec for any run of UP/DOWN/UNKNOWN;
+  - the OID tree: GETNEXT is the least OID after the probe, a walk visits
+    every OID exactly once in order;
+  - every OID in the built tree encodes for any 64-bit counter value;
+  - `fwProxyPollStatus` and `fwSwitchOnline` match their specs.
+- **`tests/test_e2e_properties.py`**: the same invariants over a real SNMP
+  socket and through the real asyncio poll loop (a counter reset plus a
+  restart read over the wire; a 429 with `Retry-After: 3600` makes exactly one
+  request).
+- **`tools/mutate.py`**: plants one bug at a time in a scratch copy of the
+  package (30 mutations: reset handling, ramp, backoff, guard, debounce, OID
+  ordering, poll status) and reports which test caught it. Any `ESCAPED`
+  means a missing property.
+- `hypothesis>=6.100` in the `dev` extra.
+
+### Open findings
+
+Found by the new tests and recorded as `xfail(strict=True)`: the suite stays
+green while they are open, and goes red the moment one is fixed, so the
+marker is removed with the fix. #2 is fixed (see Fixed above); the rest
+are still open.
+
+1. **sysUpTime stops answering after 497 days of switch uptime.** `TimeTicks`
+   is 32-bit; the value is not wrapped, pyasn1 refuses it, and the agent
+   drops the request, so the manager **times out**. For an NMS that reaches
+   the proxy on loopback, an SNMP timeout is the down signal. The same
+   applies to `entPhySensorValueTimeStamp` and (later, once a reset is that
+   far after boot) `ifCounterDiscontinuityTime`. A real agent wraps mod 2^32.
+2. ~~Fixed~~ **A short `Retry-After` made a rate-limited proxy poll faster than a
+   healthy one.** `Retry-After: 0`, an HTTP-date already past (clock skew) or
+   a 503's short hint is obeyed with a 1 s floor: one request per second for
+   as long as the 429s last.
+3. **The ramp uses the wall clock.** A backwards clock step mid-window (NTP
+   step, manual `date`, VM resume) makes the served counter go *down*, which
+   an NMS reads as a Counter64 wrap. `time.monotonic()` cannot step back.
+4. **Backoff overflows after ~1,000 consecutive 429s without `Retry-After`.**
+   `interval * 2**(strikes-1)` as a float raises `OverflowError` inside the
+   poll loop's error handler, so polling stops for good. Needs about 42 days
+   of unbroken 429s, since each wait is capped at an hour.
+5. **The read-only guard is case-sensitive and does not percent-decode**, so
+   `Reset-Stats` or `reset%2Dstats` pass it (defence in depth only: the client
+   sends GET, and whether the server would route those spellings is untested).
+
+Checked and fine: the ramp's float `delta * fraction` never rounds past the
+delta, even for deltas beyond 2^53.
+
 ## [2.3.3] - 2026-09-15
 
 ### Changed
