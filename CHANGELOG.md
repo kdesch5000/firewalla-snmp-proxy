@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-27
+
 ### Added -- 2026-12-27
 
 - ✨ **Live port counters** (`live_interval`, off by default), from the
