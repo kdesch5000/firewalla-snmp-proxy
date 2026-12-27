@@ -17,6 +17,7 @@ import time
 from typing import Any, Dict, Optional
 
 from ..counters import CounterStore, as_counter32, as_counter64
+from ..live import COUNTER_FIELDS
 from ..model import Switch
 from ..ramp import CounterRamp
 from ..reachability import DOWN, UP, ReachabilityMonitor
@@ -111,6 +112,25 @@ class SwitchContext:
                     CounterStore.key(self.switch.mac, port_number, field), value
                 )
         return 0
+
+    def observe(self, ports) -> None:
+        """Feed fresh readings to the ramp at the moment they were fetched.
+
+        Otherwise the ramp learns of a value only when the NMS next asks, and
+        with both sides on a ~5 min cadence a skipped or doubled value turns
+        steady traffic into a 0/2x pattern.
+        """
+        for p in self.switch.ports:
+            if p.number not in ports:
+                continue
+            for field in COUNTER_FIELDS:
+                value = self.counters.update(
+                    self.switch.mac, p.number, field, p.counter(field), p.stats_since
+                )
+                if self.ramp is not None:
+                    self.ramp.observe(
+                        CounterStore.key(self.switch.mac, p.number, field), value
+                    )
 
     def c32(self, port_number: int, field: str) -> int:
         p = self._port(port_number)

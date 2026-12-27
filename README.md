@@ -681,6 +681,33 @@ switch.
 
 `fwProxyApiLatency` reports what each API round-trip actually costs.
 
+### Live counters (✨ NEW, opt-in)
+
+MSP 2.13 added `/v2/boxes/<gid>/switches/<mac>/live-throughput`, whose port
+counters are **seconds** old instead of up to 5 minutes. Enable it with:
+
+```yaml
+poll_interval: 1800   # topology, STP, VLANs, PoE totals, uptime
+live_interval: 300    # port counters, link state, PoE status
+```
+
+Graphs then lag by about 5 minutes instead of 15, and a 5-minute burst shows up
+as a 5-minute burst. Things to know:
+
+- **Cost:** 1-2 live calls per cycle per switch (a cold endpoint answers with no
+  ports and is asked again), so roughly 750-1,050 calls a day for one switch,
+  against ~290 with the defaults. The quota is unpublished; about 4,300 a day
+  tripped it. MSP's Integrations page shows each token's calls in 24 hours.
+- **Falling back:** if live fails, the proxy keeps serving `poll_interval` data
+  and `fwProxyLastError` starts with `live:`. After 3 failed cycles it only
+  retries on full polls. Firewalla says live throughput is not available on MSP
+  Lite, so it may stop working on some plans.
+- **Resets:** topology is always a little *behind* live, so with live on, a
+  counter that goes backwards without a new `statsSinceTs` is held for 15
+  minutes before it is treated as a reset. A stamped reset is handled at once.
+- **Uptime** still comes from the full poll, so a switch reboot can take up to
+  `poll_interval` to show in `sysUpTime`.
+
 ### Rate limits, and why `poll_interval` defaults to 15 minutes
 
 **The MSP API enforces a request quota.** Each poll cycle costs several calls
@@ -883,6 +910,7 @@ option with comments. The essentials:
 msp:
   domain: "dn-abc123.firewalla.net"
 poll_interval: 900         # 15 min; see "Rate limits" above
+live_interval: 0           # e.g. 300 for live counters; see "Live counters" above
 counter_smoothing: ramp    # or "raw"; see "Counter smoothing" above
 max_backoff_seconds: 3600  # ceiling on 429 backoff
 topology_cache: "/var/lib/firewalla-snmp-proxy/topology.json"
@@ -1048,6 +1076,7 @@ firewalla_snmp_proxy/
   oid.py            sorted OID tree; all walk ordering lives here
   model.py          normalizes MSP API JSON into a Switch/Port model
   counters.py       persistent monotonic counter offsets
+  live.py           overlays live counters on the topology payload
   msp_api.py        read-only MSP API client (stdlib HTTP only)
   mibs/             one module per MIB
   agent.py          pysnmp wiring, one agent per switch
@@ -1065,7 +1094,8 @@ context, so the tree is built once but always serves live data.
 ## Acknowledgements
 
 Built against the undocumented Firewalla MSP switch endpoints
-(`/v2/boxes/<gid>/topology` and `/v2/boxes/<gid>/switches/<mac>`), which are not
+(`/v2/boxes/<gid>/topology`, `/v2/boxes/<gid>/switches/<mac>` and its
+`live-throughput`), which are not
 in the published API reference. They may change without notice; the model layer
 is defensive about missing fields for exactly that reason.
 

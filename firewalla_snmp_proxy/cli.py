@@ -143,7 +143,7 @@ def _build_agents(
     and ``fwProxyPollStatus`` report the real age of the data rather than
     claiming a fresh poll that never happened.
     """
-    counters = CounterStore(cfg.state_file)
+    counters = CounterStore(cfg.state_file, reset_grace=cfg.reset_grace)
     # One ramp shared by every agent: its state is keyed by switch MAC, and a
     # per-agent instance would reset whenever the tree was rebuilt.
     ramp = (
@@ -311,6 +311,10 @@ msp:
 # accepted is 15. Polling faster than the API's own stat refresh gains nothing.
 poll_interval: 900
 
+# Refresh port counters from the live endpoint this often, in seconds. 0 = off.
+# Needs MSP 2.13+. Suggested: live_interval 300 with poll_interval 1800.
+live_interval: 0
+
 # How counters are presented between MSP refreshes.
 #
 #   ramp - spread each newly-learned increment evenly over the following
@@ -416,6 +420,8 @@ def cmd_check(args: argparse.Namespace) -> int:
     print("config      : %s" % path)
     print("msp domain  : %s" % cfg.domain)
     print("poll interval: %ds" % cfg.poll_interval)
+    print("live counters: %s" % (
+        "every %ds" % cfg.live_interval if cfg.live_interval else "off"))
     print("smoothing   : %s%s" % (
         cfg.counter_smoothing,
         " (ramp window %ds)" % int(cfg.ramp_window)
@@ -660,7 +666,7 @@ async def _serve(cfg: Config) -> int:
 
     gid, agents = await _startup(cfg, client, snapshot=snapshot, reach=reach)
 
-    counters = CounterStore(cfg.state_file)
+    counters = CounterStore(cfg.state_file, reset_grace=cfg.reset_grace)
     for agent in agents.values():
         agent.ctx.counters = counters
         agent.start()
@@ -669,6 +675,7 @@ async def _serve(cfg: Config) -> int:
         client, gid, agents, counters, cfg.poll_interval,
         max_backoff=float(cfg.max_backoff_seconds),
         snapshot=snapshot,
+        live_interval=cfg.live_interval,
     )
 
     loop = asyncio.get_running_loop()

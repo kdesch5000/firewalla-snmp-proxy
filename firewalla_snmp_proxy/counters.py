@@ -30,7 +30,8 @@ import json
 import logging
 import os
 import tempfile
-from typing import Any, Dict, Optional
+import time
+from typing import Any, Dict, Optional, Tuple
 
 log = logging.getLogger(__name__)
 
@@ -45,8 +46,17 @@ class CounterStore:
     so a crash or power loss mid-write cannot corrupt it.
     """
 
-    def __init__(self, path: Optional[str] = None) -> None:
+    def __init__(
+        self, path: Optional[str] = None, reset_grace: float = 0.0
+    ) -> None:
         self.path = path
+        #: Seconds a reading that went backwards is distrusted before it is
+        #: believed to be a reset. Needed as soon as two sources of different
+        #: age feed one counter (live + topology): the older one is *behind*,
+        #: not reset, and folding it would invent terabytes of traffic. 0
+        #: believes it at once, which is right for a single source.
+        self.reset_grace = float(reset_grace)
+        self._suspect: Dict[str, Tuple[float, int]] = {}
         self._state: Dict[str, Dict[str, int]] = {}
         self._dirty = False
         #: See TopologySnapshot: a write failure here is a static condition,
@@ -140,6 +150,17 @@ class CounterStore:
 
         reset_by_ts = bool(since and prev_since and since > prev_since)
         reset_by_value = raw < last_raw
+
+        if self.reset_grace > 0:
+            behind = reset_by_value or bool(since and since < prev_since)
+            if behind and not reset_by_ts:
+                now = time.monotonic()
+                first_at, first_raw = self._suspect.setdefault(k, (now, raw))
+                # Believed only once it has persisted AND moved: a counter that
+                # really restarted keeps counting, a stale copy just sits there.
+                if now - first_at < self.reset_grace or raw == first_raw:
+                    return offset + last_raw
+            self._suspect.pop(k, None)
 
         if reset_by_ts or reset_by_value:
             offset += last_raw

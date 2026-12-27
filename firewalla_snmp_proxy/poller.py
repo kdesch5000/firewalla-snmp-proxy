@@ -23,11 +23,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import threading
 import time
-from typing import Dict, Optional
+from typing import Any, Dict, FrozenSet, Optional, Tuple
 
 from .agent import SwitchAgent
 from .counters import CounterStore
+from .live import overlay_live
 from .model import Switch
 from .msp_api import MspClient, MspError, MspRateLimited
 from .snapshot import TopologySnapshot
@@ -50,6 +52,15 @@ JITTER = (0.8, 1.2)
 #: Largest power of two the exponential backoff is allowed to reach. Any cap
 #: is hit long before this; it exists only to keep the arithmetic finite.
 MAX_BACKOFF_EXPONENT = 63
+
+#: The live endpoint answers with no ports when cold; the data arrives a few
+#: seconds after the first request wakes it.
+LIVE_ATTEMPTS = 3
+LIVE_RETRY_WAIT = 5.0
+
+#: After this many failed cycles in a row, live is only retried on full polls,
+#: so an endpoint that has gone away does not keep spending quota.
+LIVE_MAX_FAILURES = 3
 
 
 def rate_limit_delay(
@@ -96,6 +107,7 @@ class Poller:
         interval: int = 60,
         max_backoff: float = DEFAULT_MAX_BACKOFF,
         snapshot: Optional[TopologySnapshot] = None,
+        live_interval: int = 0,
     ) -> None:
         self.client = client
         self.gid = gid
@@ -106,6 +118,14 @@ class Poller:
         #: Written on every successful cycle so a later startup can serve the
         #: full port set without the API. See :mod:`.snapshot`.
         self.snapshot = snapshot
+        #: 0 disables live counters; every cycle is then a full poll.
+        self.live_interval = live_interval
+        self._full_at: Optional[float] = None
+        self._live_failures: Dict[str, int] = {}
+        #: Ports refreshed from live this cycle, awaiting :meth:`observe`.
+        self._observed: Dict[str, FrozenSet[int]] = {}
+        #: Interrupts a retry wait, which runs in a worker thread.
+        self._halt = threading.Event()
         self._networks: Dict[str, str] = {}
         self._networks_at: float = 0.0
         #: Stop is tracked by a plain flag plus a lazily-created Event. On
@@ -122,8 +142,117 @@ class Poller:
         self._backoff_until: float = 0.0
 
     # -- one cycle -------------------------------------------------------
+    @property
+    def tick(self) -> int:
+        """Seconds between cycles."""
+        return self.live_interval or self.interval
+
+    def _full_due(self) -> bool:
+        if not self.live_interval or self._full_at is None:
+            return True
+        # Half a tick of slack, so timer jitter cannot defer it a whole cycle.
+        age = time.monotonic() - self._full_at
+        return age >= self.interval - self.live_interval / 2.0
+
     def poll_once(self) -> bool:
-        """Run a single refresh. Returns True if at least one switch updated.
+        """Run one cycle: a full poll when due, otherwise live counters only."""
+        self._observed = {}
+        if self._full_due():
+            if self._poll_full():
+                return True
+            if not self.live_interval or self._full_at is None:
+                return False
+            # Topology failed but a layout is known: live can still be fresh.
+        return self._poll_live()
+
+    def observe(self) -> None:
+        """Hand this cycle's live readings to the counters and the ramp.
+
+        Called on the event loop, not from the worker thread, because SNMP
+        requests touch the same state there.
+        """
+        observed, self._observed = self._observed, {}
+        for mac, ports in observed.items():
+            self.agents[mac].ctx.observe(ports)
+
+    # -- live counters ---------------------------------------------------
+    def _with_live(
+        self, mac: str, raw: Dict[str, Any]
+    ) -> Tuple[Dict[str, Any], str, Optional[MspRateLimited]]:
+        """Overlay live counters on ``raw``; returns (payload, error, 429).
+
+        Never raises: a full poll must still publish the topology it already
+        paid for, so a rate limit is handed back for the caller to raise after.
+        """
+        limited: Optional[MspRateLimited] = None
+        error = "no usable port data"
+        try:
+            for attempt in range(LIVE_ATTEMPTS):
+                if attempt and self._halt.wait(LIVE_RETRY_WAIT):
+                    break
+                merged, ports = overlay_live(
+                    raw, self.client.live_throughput(self.gid, mac)
+                )
+                if ports:
+                    self._live_failures[mac] = 0
+                    self._observed[mac] = ports
+                    return merged, "", None
+        except MspRateLimited as exc:
+            limited, error = exc, str(exc)
+        except MspError as exc:
+            error = str(exc)
+        failures = self._live_failures[mac] = self._live_failures.get(mac, 0) + 1
+        # Once per outage at WARNING, not every cycle.
+        log.log(
+            logging.WARNING if failures == 1 else logging.DEBUG,
+            "live counters failed for %s (%d in a row): %s", mac, failures, error,
+        )
+        return raw, "live: %s" % error, limited
+
+    def _poll_live(self) -> bool:
+        """Refresh counters only, on top of the last full payload."""
+        fresh: Dict[str, Dict[str, object]] = {}
+        limited: Optional[MspRateLimited] = None
+        for mac, agent in self.agents.items():
+            if self._live_failures.get(mac, 0) >= LIVE_MAX_FAILURES:
+                continue
+            old = agent.ctx.switch
+            raw, error, limited = self._with_live(mac, old.raw)
+            if error:
+                agent.ctx.last_error = error
+                if limited is not None:
+                    break
+                continue
+            agent.ctx.switch = Switch(
+                raw=raw,
+                settings=old.settings,
+                networks=old.networks,
+                # The uptime in this payload is as old as the last full poll.
+                polled_at=old.polled_at,
+                name_override=agent.ctx.name_override,
+            )
+            self._published(agent)
+            if agent.ctx.last_error.startswith("live:"):
+                agent.ctx.last_error = ""
+            fresh[mac] = {
+                "raw": raw, "settings": old.settings, "networks": old.networks,
+            }
+        self.counters.save()
+        if self.snapshot is not None and len(fresh) == len(self.agents):
+            # Keeps the cache level with the counters; a partial save would
+            # drop the other switches from it.
+            self.snapshot.save(self.gid, fresh)
+        if limited is not None:
+            raise limited
+        return bool(fresh)
+
+    def _published(self, agent: SwitchAgent) -> None:
+        agent.ctx.poll_count += 1
+        agent.ctx.last_poll_ok = time.time()
+        agent.ctx.api_latency_ms = int((self.client.last_latency or 0.0) * 1000)
+
+    def _poll_full(self) -> bool:
+        """Refresh everything. Returns True if at least one switch updated.
 
         :class:`MspRateLimited` is allowed to propagate from anywhere in here
         -- including the otherwise-optional network-name and per-switch-detail
@@ -154,6 +283,7 @@ class Poller:
         }
 
         updated = 0
+        limited: Optional[MspRateLimited] = None
         fresh: Dict[str, Dict[str, object]] = {}
         for mac, agent in self.agents.items():
             node = by_mac.get(mac)
@@ -165,6 +295,7 @@ class Poller:
             # Merge topology node with per-switch detail. Detail is authoritative
             # where they overlap, and is the only source of uptime and serial.
             merged = dict(node)
+            detail_error = ""
             try:
                 detail = self.client.switch_detail(self.gid, mac)
                 if detail:
@@ -175,7 +306,13 @@ class Poller:
                 # Detail is optional; topology alone still yields all port
                 # counters, so degrade rather than fail the whole switch.
                 log.warning("detail fetch failed for %s: %s", mac, exc)
-                agent.ctx.last_error = "detail: %s" % exc
+                detail_error = "detail: %s" % exc
+
+            # Overlaid before publishing, so older topology counters are never
+            # visible between the two.
+            live_error = ""
+            if self.live_interval and limited is None:
+                merged, live_error, limited = self._with_live(mac, merged)
 
             agent.ctx.switch = Switch(
                 raw=merged,
@@ -192,14 +329,11 @@ class Poller:
                 "settings": settings,
                 "networks": self._networks,
             }
-            agent.ctx.poll_count += 1
-            agent.ctx.last_poll_ok = time.time()
+            self._published(agent)
             # Live data has arrived, so anything served from cache is now
             # superseded; the NMS should stop being told it is reading cache.
             agent.ctx.serving_cache = False
-            agent.ctx.api_latency_ms = int((self.client.last_latency or 0.0) * 1000)
-            if not agent.ctx.last_error.startswith("detail:"):
-                agent.ctx.last_error = ""
+            agent.ctx.last_error = detail_error or live_error
             agent.refresh()
             updated += 1
 
@@ -208,6 +342,10 @@ class Poller:
             # Only ever written from a cycle that actually succeeded, so the
             # cache can never be poisoned with a partial or failed response.
             self.snapshot.save(self.gid, fresh)
+        if updated:
+            self._full_at = time.monotonic()
+        if limited is not None:
+            raise limited
         return updated > 0
 
     def _mark_all_failed(self, message: str) -> None:
@@ -266,6 +404,7 @@ class Poller:
                     await asyncio.get_running_loop().run_in_executor(
                         None, self.poll_once
                     )
+                    self.observe()
                     if self._strikes:
                         log.info(
                             "MSP API recovered after %d rate-limited cycle(s)",
@@ -273,6 +412,7 @@ class Poller:
                         )
                     self._strikes = 0
                 except MspRateLimited as exc:
+                    self.observe()
                     wait = self._enter_backoff(exc)
                     try:
                         await asyncio.wait_for(stop.wait(), timeout=wait)
@@ -283,7 +423,7 @@ class Poller:
                     log.exception("unexpected poll error: %s", exc)
                     self._mark_all_failed(str(exc))
                 elapsed = time.monotonic() - started
-                wait = max(1.0, self.interval - elapsed)
+                wait = max(1.0, self.tick - elapsed)
             try:
                 await asyncio.wait_for(stop.wait(), timeout=wait)
             except asyncio.TimeoutError:
@@ -291,6 +431,7 @@ class Poller:
 
     def stop(self) -> None:
         self._stopped = True
+        self._halt.set()
         if self._stop is not None:
             self._stop.set()
         self.counters.save(force=True)

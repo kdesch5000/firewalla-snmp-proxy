@@ -295,6 +295,8 @@ def test_startup_waits_out_a_rate_limit_instead_of_exiting(monkeypatch):
     cfg = Config(
         domain="dn-test.firewalla.net", token="tok",
         poll_interval=900, max_backoff_seconds=3600,
+        # The real wait: a short Retry-After is raised to this cap.
+        dark_probe_max_seconds=1,
         switches=[SwitchConfig(mac="AA:BB:CC:DD:EE:FF", port=16100)],
     )
 

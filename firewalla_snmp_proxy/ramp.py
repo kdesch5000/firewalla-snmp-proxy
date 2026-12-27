@@ -127,6 +127,20 @@ class CounterRamp:
         # would lose precision past 2^53.
         return seg.prev + int((seg.cur - seg.prev) * frac)
 
+    def observe(self, key: str, current: int, now: Optional[float] = None) -> None:
+        """Record a reading known to be fresh, even if it did not change.
+
+        :meth:`value` advances the window only on a change, because it cannot
+        tell an idle port from a frozen upstream. A live reading can: "no
+        change" is then a fact about that interval. Without this, a burst after
+        an idle hour would be smeared across an hour.
+        """
+        now = time.time() if now is None else now
+        self.value(key, current, now)
+        seg = self._state[key]
+        if seg.cur_at != now:
+            seg.prev, seg.prev_at, seg.cur_at = seg.cur, seg.cur_at, now
+
     def forget(self, mac: str) -> None:
         """Drop state for a switch that has left the topology."""
         prefix = "%s|" % mac

@@ -225,6 +225,15 @@ class MspClient:
         data = self.get("v2/boxes/%s/switches/%s" % (gid, mac))
         return data if isinstance(data, dict) else {}
 
+    def live_throughput(self, gid: str, mac: str) -> Dict[str, Any]:
+        """``/v2/boxes/<gid>/switches/<mac>/live-throughput`` (MSP 2.13+).
+
+        Cumulative port counters that are seconds old rather than minutes.
+        ``ports`` is empty when the stream is cold; see :mod:`.live`.
+        """
+        data = self.get("v2/boxes/%s/switches/%s/live-throughput" % (gid, mac))
+        return data if isinstance(data, dict) else {}
+
     def switch_settings(self, gid: str) -> Dict[str, Any]:
         """``/v2/boxes/<gid>/switch-settings`` -- flow control and STP mode."""
         try:

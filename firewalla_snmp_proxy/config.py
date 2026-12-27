@@ -29,6 +29,12 @@ DEFAULT_BASE_PORT = 16100
 #: (see firewalla_snmp_proxy.ramp) is what makes an interval this long
 #: still produce usable rates at a 5-minute NMS.
 DEFAULT_POLL_INTERVAL = 900
+#: Live counters are opt-in: they cost extra calls, need MSP 2.13+, and per the
+#: release notes are not available on every plan. 0 disables them.
+DEFAULT_LIVE_INTERVAL = 0
+MIN_LIVE_INTERVAL = 60
+#: Comfortably longer than the ~5 min the topology cache lags behind.
+LIVE_RESET_GRACE = 900.0
 DEFAULT_COMMUNITY = "public"
 #: Placeholder enterprise OID. IANA is currently issuing PENs around 66649, so
 #: 99999 is unassigned and will remain so for the foreseeable future -- there is
@@ -127,6 +133,9 @@ class Config:
     domain: str = ""
     token: str = ""
     poll_interval: int = DEFAULT_POLL_INTERVAL
+    #: Seconds between live counter refreshes; 0 disables. Topology, detail and
+    #: settings stay on poll_interval.
+    live_interval: int = DEFAULT_LIVE_INTERVAL
     listen_address: str = "0.0.0.0"
     base_port: int = DEFAULT_BASE_PORT
     community: str = DEFAULT_COMMUNITY
@@ -182,6 +191,14 @@ class Config:
                 "seconds, so polling faster gains nothing and risks rate limits."
                 % (self.poll_interval, MIN_POLL_INTERVAL)
             )
+        if self.live_interval and not (
+            MIN_LIVE_INTERVAL <= self.live_interval <= self.poll_interval
+        ):
+            raise ConfigError(
+                "live_interval must be 0 (off) or between %d and poll_interval "
+                "(%d), got %d"
+                % (MIN_LIVE_INTERVAL, self.poll_interval, self.live_interval)
+            )
         if self.counter_smoothing not in SMOOTHING_MODES:
             raise ConfigError(
                 "counter_smoothing must be one of %s, got %r"
@@ -231,6 +248,11 @@ class Config:
                     % (seen_ports[sc.port], sc.mac, sc.port)
                 )
             seen_ports[sc.port] = sc.mac
+
+    @property
+    def reset_grace(self) -> float:
+        """See CounterStore. Only two sources can disagree, so 0 without live."""
+        return LIVE_RESET_GRACE if self.live_interval else 0.0
 
     @property
     def ramp_window(self) -> float:
@@ -318,6 +340,7 @@ def load(path: Optional[str] = None) -> Config:
         domain=str(msp.get("domain") or os.environ.get("FIREWALLA_MSP_DOMAIN") or ""),
         token=resolve_token(msp, path),
         poll_interval=int(data.get("poll_interval") or DEFAULT_POLL_INTERVAL),
+        live_interval=int(data.get("live_interval") or DEFAULT_LIVE_INTERVAL),
         listen_address=str(listen.get("address") or "0.0.0.0"),
         base_port=int(listen.get("base_port") or DEFAULT_BASE_PORT),
         community=str(data.get("community") or DEFAULT_COMMUNITY),

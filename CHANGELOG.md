@@ -4,6 +4,31 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Added -- 2026-12-27
+
+- ✨ **Live port counters** (`live_interval`, off by default), from the
+  `live-throughput` endpoint added in MSP 2.13. Port counters, link state and
+  PoE status refresh every `live_interval` seconds while topology, detail and
+  settings stay on `poll_interval`. Measured: `/topology` did not move for 38 s
+  while live advanced on every non-empty sample.
+  - Empty answers are retried; a dead endpoint degrades to topology data and,
+    after 3 failed cycles, is only retried on full polls.
+  - `CounterStore(reset_grace=...)`: with two sources of different age, a value
+    that goes backwards is held until it has persisted 15 minutes and moved.
+    Otherwise a restart or a failed live call would fold the whole counter into
+    the offset and report terabytes of false traffic. Unchanged with live off.
+  - `CounterRamp.observe()` records readings when they are fetched, so equal
+    5-minute cadences do not beat, and a burst after an idle hour is not
+    smeared across that hour.
+  - `tests/test_live.py`, and 13 new mutations in `tools/mutate.py`.
+
+### Fixed -- 2026-12-27
+
+- `fwProxyLastError` no longer keeps a `detail:` error forever after one failed
+  detail request.
+- `test_startup_waits_out_a_rate_limit_instead_of_exiting` really slept 10
+  minutes since the short-`Retry-After` floor; it now sets a 1 s dark-probe cap.
+
 ### Fixed
 
 - **sysUpTime keeps answering past 497 days of switch uptime** (open finding

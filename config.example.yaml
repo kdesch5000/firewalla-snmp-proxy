@@ -34,6 +34,22 @@ msp:
 # counter_smoothing below, and "How fresh is the data?" in the README.
 poll_interval: 900
 
+# Seconds between LIVE port counter refreshes. 0 (default) = off, minimum 60,
+# and never more than poll_interval.
+#
+# MSP 2.13+ has a per-switch live endpoint whose counters are seconds old,
+# where the topology data poll_interval fetches can lag by ~5 minutes. Turning
+# it on lets a 5-minute NMS see real 5-minute traffic. Suggested pairing, about
+# 750-1050 API calls a day:
+#
+#     poll_interval: 1800
+#     live_interval: 300
+#
+# Undocumented by Firewalla, and per the release notes not available on every
+# plan. If it fails the proxy falls back to poll_interval data on its own and
+# fwProxyLastError starts with "live:".
+live_interval: 0
+
 # How counters are presented between MSP refreshes.
 #
 #   ramp - Spread each newly-learned increment evenly across the window that
